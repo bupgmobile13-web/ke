@@ -1,0 +1,65 @@
+name: Build Keygen
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Zip TIDAK diekstrak ke repo. Dibongkar di folder kerja sementara lalu di-build di sana.
+      - name: Bongkar zip
+        run: |
+          ZIP=$(git log -1 --diff-filter=AM --name-only --pretty=format: -- '*.zip' | grep -E '\.zip$' | head -n 1 || true)
+          if [ -z "$ZIP" ] || [ ! -f "$ZIP" ]; then ZIP=$(ls ./*.zip 2>/dev/null | head -n 1 || true); fi
+          if [ -z "$ZIP" ]; then
+            echo "## Tidak ada file .zip di repo" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "Memakai: $ZIP"
+          rm -rf /tmp/kerja && mkdir -p /tmp/kerja
+          unzip -q -o "$ZIP" -d /tmp/kerja
+          ROOT=$(dirname "$(find /tmp/kerja -maxdepth 3 -name settings.gradle.kts | head -n 1)")
+          echo "Folder proyek: $ROOT"
+          echo "ROOT=$ROOT" >> "$GITHUB_ENV"
+          echo "ZIPNAME=$ZIP" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Pasang platform Android 36
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-36" || true
+
+      - name: Build APK
+        working-directory: ${{ env.ROOT }}
+        run: |
+          chmod +x ./gradlew
+          set -o pipefail
+          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/build-log.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Keygen-apk
+          path: ${{ env.ROOT }}/app/build/outputs/apk/debug/*.apk
+
+      # Kalau gagal: baris error langsung tampil di halaman ringkasan run (cukup di-screenshot).
+      - name: Tampilkan error
+        if: failure()
+        run: |
+          {
+            echo "## Build gagal ($ZIPNAME)"
+            echo '```'
+            grep -E "^e: |error:|What went wrong|FAILURE|> " /tmp/build-log.txt | head -n 40 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
